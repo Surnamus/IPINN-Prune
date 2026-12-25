@@ -389,36 +389,25 @@ class RigLScheduler:
             score_drop = torch.abs(w * self.backward_hook_objects[l].dense_grad_drop)
             score_grow = torch.abs(self.backward_hook_objects[l].dense_grad_grow)
 
-            # calculate drop/grow quantities
-            n_total = self.N[l]
-            n_ones = torch.sum(current_mask).item()
-            n_prune = int(n_ones * drop_fraction)
-            n_keep = n_ones - n_prune
+            # Select both sets using the mask BEFORE this update.
+            old_mask = current_mask.flatten().clone()
+            active_indices = torch.nonzero(old_mask, as_tuple=False).flatten()
+            inactive_indices = torch.nonzero(~old_mask, as_tuple=False).flatten()
+            n_prune = min(int(active_indices.numel() * drop_fraction),
+                          inactive_indices.numel())
+            if n_prune == 0:
+                continue
 
-            # create drop mask
-            _, sorted_indices = torch.topk(score_drop.view(-1), k=n_total)
-            new_values = torch.where(
-                            torch.arange(n_total, device=w.device) < n_keep,
-                            torch.ones_like(sorted_indices),
-                            torch.zeros_like(sorted_indices))
-            mask1 = new_values.scatter(0, sorted_indices, new_values)
+            drop_indices = active_indices[torch.topk(
+                score_drop.flatten()[active_indices], k=n_prune,
+                largest=False).indices]
+            grow_indices = inactive_indices[torch.topk(
+                score_grow.flatten()[inactive_indices], k=n_prune).indices]
 
-            # flatten grow scores
-            score_grow = score_grow.view(-1)
-
-            # set scores of the enabled connections(ones) to min(s) - 1, so that they have the lowest scores
-            score_grow_lifted = torch.where(
-                                mask1 == 1,
-                                torch.ones_like(mask1) * (torch.min(score_grow) - 1),
-                                score_grow)
-
-            # create grow mask
-            _, sorted_indices = torch.topk(score_grow_lifted, k=n_total)
-            new_values = torch.where(
-                            torch.arange(n_total, device=w.device) < n_prune,
-                            torch.ones_like(sorted_indices),
-                            torch.zeros_like(sorted_indices))
-            mask2 = new_values.scatter(0, sorted_indices, new_values)
+            mask1 = old_mask.clone()
+            mask1[drop_indices] = False
+            mask2 = torch.zeros_like(old_mask)
+            mask2[grow_indices] = True
 
             mask2_reshaped = torch.reshape(mask2, current_mask.shape)
             grow_tensor = torch.zeros_like(w)

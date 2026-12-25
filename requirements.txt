@@ -1,0 +1,6 @@
+# Keep the cluster's existing working CUDA PyTorch + torchvision installation.
+numpy
+scipy
+pandas
+matplotlib
+torchvision

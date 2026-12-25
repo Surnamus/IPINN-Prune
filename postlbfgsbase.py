@@ -1,3 +1,5 @@
+from run_config import setup, common_parser, checkpoint_path, save_checkpoint, load_checkpoint
+cfg, batch_rng, lbfgs_rng = setup()
 import torch
 import torch.nn as nn
 from cfdsolver import get_static_dataset, sample_lhs_xt
@@ -21,14 +23,14 @@ class IPINN(nn.Module):
         return self.net(inputs)
 if __name__ == "__main__":
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = torch.device(cfg.device)
     model = IPINN().to(device)
-    ckpt = torch.load("checkpoints/modelbase_checkpoint.pt", map_location=device)
+    ckpt = load_checkpoint(checkpoint_path("modelbase_checkpoint.pt"), map_location=device)
     model.load_state_dict(ckpt["model_state_dict"])
     masks = [(p != 0).clone() for p in model.parameters() if p.dim() == 2]
     raw_nu = torch.nn.Parameter(ckpt["raw_nu"].to(device))
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    _data = get_static_dataset(device=device)
+    device = torch.device(cfg.device)
+    _data = get_static_dataset(path=str(cfg.dataset), device=device)
     initIn, initOut = _data["initIn"], _data["initOut"]
     boundIn, boundOut = _data["boundIn"], _data["boundOut"]
     obsIn, obsOut = _data["dataIn"], _data["dataOut"]  # .clone() no longer needed — fresh load, nothing to defend against
@@ -39,15 +41,14 @@ if __name__ == "__main__":
 
 
     #new
-    torch.manual_seed(42) # Keep it static so L-BFGS doesn't get confused by changing loss landscapes
-    idx_lbfgs = torch.randperm(obsIn.shape[0])[:5000]
+    idx_lbfgs = torch.randperm(obsIn.shape[0], device=device, generator=lbfgs_rng)[:5000]
     obsIn = obsIn[idx_lbfgs]
     obsOut = obsOut[idx_lbfgs]
     #new
     lbfgs = torch.optim.LBFGS(
     [*model.parameters(), raw_nu],
     lr=1.0,
-    max_iter=5000,
+    max_iter=cfg.lbfgs_iter,
     history_size=50,
     line_search_fn="strong_wolfe"
     )
@@ -81,8 +82,8 @@ if __name__ == "__main__":
 
 
     loss = lbfgs.step(closure)
-    torch.save({
+    save_checkpoint({
     "model_state_dict": model.state_dict(),
     "nu": torch.exp(raw_nu).detach(),
     "raw_nu": raw_nu.detach(),
-    }, "checkpoints/modelbase_lbfgs.pt")
+    }, checkpoint_path("modelbase_lbfgs.pt"))

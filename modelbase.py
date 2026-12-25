@@ -1,3 +1,5 @@
+from run_config import setup, common_parser, checkpoint_path, save_checkpoint, load_checkpoint
+cfg, batch_rng, lbfgs_rng = setup()
 import torch
 import torch.nn as nn
 import numpy as np
@@ -32,8 +34,8 @@ class IPINN(nn.Module):
 #    Initial conditions are u(x,0) = - sin(pi*x).  Boundary conditions
 #    are u(-1,t) = u(+1,t) = 0.
 
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-_data = get_static_dataset(device=device)
+device = torch.device(cfg.device)
+_data = get_static_dataset(path=str(cfg.dataset), device=device)
 X, T, vu = _data["X"], _data["T"], _data["vu"]
 initIn, initOut = _data["initIn"], _data["initOut"]
 boundIn, boundOut = _data["boundIn"], _data["boundOut"]
@@ -42,19 +44,18 @@ dataIn, dataOut = _data["dataIn"], _data["dataOut"]
 if __name__ == "__main__":
     model = IPINN().to(device)
     raw_nu = torch.nn.Parameter(torch.tensor(np.log(0.008), dtype=torch.float32, device=device), requires_grad=True)
-    torch.manual_seed(42)
   #optimizer = torch.optim.Adam(list(model.parameters())+[raw_nu], lr=0.005)
     optimizer = torch.optim.Adam([
     {'params': model.parameters(), 'lr': 0.001},   # Model weights stay stable
     {'params': [raw_nu], 'lr': 1e-3}               # was 0.0085
     ], lr=0.005)
-    cosinesch = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=150000, eta_min=1e-4) #maybe 1e-4 or 1e-3 or 2e-4
+    cosinesch = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=cfg.steps, eta_min=1e-4) #maybe 1e-4 or 1e-3 or 2e-4
     obsIn, obsOut = dataIn.clone(), dataOut.clone()
     #instead of RAD
 
     #x_static, t_static = sample_lhs_xt(8000, device)
     #dataIn = torch.cat([x_static, t_static], dim=1)
-    for step in range(150000):
+    for step in range(cfg.steps):
         #no RAD
         optimizer.zero_grad()
 
@@ -75,7 +76,7 @@ if __name__ == "__main__":
         #loss_data = torch.mean((obsOut_reshaped - dataPred) ** 2)
 
         batch_size = 6000
-        idx_data = torch.randperm(obsIn.shape[0], device=device)[:batch_size]
+        idx_data = torch.randperm(obsIn.shape[0], device=device, generator=batch_rng)[:batch_size]
         obsIn_batch = obsIn[idx_data]
         obsOut_batch = obsOut[idx_data]
 
@@ -109,6 +110,6 @@ if __name__ == "__main__":
         if step % 1000 == 0:
             print(f"step {step}: loss_ic={loss_ic.item():.6f}, loss_bc={loss_bc.item():.6f}, loss_pde={loss_pde.item():.6f}, loss_data={loss_data.item():.6f}, nu={nu.item():.6f}")
         if step % 15000 == 0:
-            torch.save({"model_state_dict": model.state_dict(),  "raw_nu": raw_nu.detach(), "nu": nu.detach(), "step": step}, f"checkpoints/modelbase_checkpoint_step{step}.pt")
-    torch.save({"model_state_dict": model.state_dict(),"nu": nu.detach(), "raw_nu": raw_nu.detach()}, "checkpoints/modelbase_checkpoint.pt")
+            save_checkpoint({"model_state_dict": model.state_dict(),  "raw_nu": raw_nu.detach(), "nu": nu.detach(), "step": step}, checkpoint_path(f"modelbase_checkpoint_step{step}.pt"))
+    save_checkpoint({"model_state_dict": model.state_dict(),"nu": nu.detach(), "raw_nu": raw_nu.detach()}, checkpoint_path("modelbase_checkpoint.pt"))
 #maknuti cosine annealing ako treba

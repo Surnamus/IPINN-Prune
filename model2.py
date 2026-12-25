@@ -1,3 +1,5 @@
+from run_config import setup, common_parser, checkpoint_path, save_checkpoint, load_checkpoint
+cfg, batch_rng, lbfgs_rng = setup()
 import argparse
 import torch
 import torch.nn as nn
@@ -33,14 +35,14 @@ class IPINN(nn.Module):
 #
 #    Initial conditions are u(x,0) = - sin(pi*x).  Boundary conditions
 #    are u(-1,t) = u(+1,t) = 0.
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-_data = get_static_dataset(device=device)
+device = torch.device(cfg.device)
+_data = get_static_dataset(path=str(cfg.dataset), device=device)
 X, T, vu = _data["X"], _data["T"], _data["vu"]
 initIn, initOut = _data["initIn"], _data["initOut"]
 boundIn, boundOut = _data["boundIn"], _data["boundOut"]
 dataIn, dataOut = _data["dataIn"], _data["dataOut"]
 if __name__ == "__main__":
-  parser = argparse.ArgumentParser()
+  parser = argparse.ArgumentParser(parents=[common_parser()])
   parser.add_argument("--sparsity", type=float, required=True,
                        help="Target sparsity in (0,1); dense_allocation = 1 - sparsity")
   args = parser.parse_args()
@@ -49,14 +51,13 @@ if __name__ == "__main__":
 
   model = IPINN().to(device)
   raw_nu = torch.nn.Parameter(torch.tensor(np.log(0.008), dtype=torch.float32, device=device), requires_grad=True)
-  torch.manual_seed(42)
   #optimizer = torch.optim.Adam(list(model.parameters())+[raw_nu], lr=0.005)
   optimizer = torch.optim.Adam([
     {'params': model.parameters(), 'lr': 0.001},   # Model weights stay stable
     {'params': [raw_nu], 'lr': 0.001}               # Parameter gets 10x higher learning rate
   ], lr=0.005)
-  cosinesch = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=150000, eta_min=1e-4) #maybe 1e-4 or 1e-3
-  T_end = 112500 # Define T_end as the total number of training steps
+  cosinesch = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=cfg.steps, eta_min=1e-4) #maybe 1e-4 or 1e-3
+  T_end = cfg.pruning_steps # Define T_end as the total number of training steps
   pruner = RigLScheduler(model,                           # model you created
                         optimizer,                       # optimizer (recommended = SGD w/ momentum)
                         dense_allocation=dense_allocation, # a float between 0 and 1 that designates how sparse you want the network to be
@@ -67,7 +68,7 @@ if __name__ == "__main__":
                         alpha=0.3,                       # alpha hyperparam within the paper (recommended = 0.3)
                         grad_accumulation_n=1,           # new hyperparam contribution (not in the paper)
                                                             # for more information, see the `Contributions Beyond the Paper` section
-                        static_topo=False,               # if True, the topology will be frozen, in other words RigL will not do it's job
+                        static_topo=cfg.static_mask,               # if True, the topology will be frozen, in other words RigL will not do it's job
                                                             # (for debugging)
                         ignore_linear_layers=False,      # if True, linear layers in the network will be kept fully dense
                         state_dict=None)                 # if you have checkpointing enabled for your training script, you should save
@@ -75,7 +76,7 @@ if __name__ == "__main__":
                                                             # the pruner constructor
   obsIn, obsOut = dataIn.clone(), dataOut.clone()
 
-  for step in range(150000):
+  for step in range(cfg.steps):
         optimizer.zero_grad()
 
         xInit, tInit = initIn[:, 0:1], initIn[:, 1:2]
@@ -95,7 +96,7 @@ if __name__ == "__main__":
         #loss_data = torch.mean((obsOut_reshaped - dataPred) ** 2)
 
         batch_size = 6000
-        idx_data = torch.randperm(obsIn.shape[0], device=device)[:batch_size]
+        idx_data = torch.randperm(obsIn.shape[0], device=device, generator=batch_rng)[:batch_size]
         obsIn_batch = obsIn[idx_data]
         obsOut_batch = obsOut[idx_data]
 
@@ -131,6 +132,6 @@ if __name__ == "__main__":
         if step % 1000 == 0:
             print(pruner)
         if step % 75000 == 0:
-            torch.save({"model_state_dict": model.state_dict(), "raw_nu": raw_nu.detach(), "nu": nu.detach(), "step": step, "sparsity": sparsity, "pruner_state_dict": pruner.state_dict()}, f"checkpoints/model2_checkpoint_sparsity{sparsity}_step{step}.pt")
+            save_checkpoint({"model_state_dict": model.state_dict(), "raw_nu": raw_nu.detach(), "nu": nu.detach(), "step": step, "sparsity": sparsity, "pruner_state_dict": pruner.state_dict()}, checkpoint_path(f"model2_checkpoint_sparsity{sparsity}_step{step}.pt"))
 
-  torch.save({"model_state_dict": model.state_dict(), "raw_nu": raw_nu.detach(), "nu": nu.detach(), "sparsity": sparsity, "pruner_state_dict": pruner.state_dict()}, f"checkpoints/model2_checkpoint_sparsity{sparsity}.pt")
+  save_checkpoint({"model_state_dict": model.state_dict(), "raw_nu": raw_nu.detach(), "nu": nu.detach(), "sparsity": sparsity, "pruner_state_dict": pruner.state_dict()}, checkpoint_path(f"model2_checkpoint_sparsity{sparsity}.pt"))
